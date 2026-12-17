@@ -3,8 +3,8 @@
 """twysx 极简博客生成器（只依赖 Python 标准库，Python >= 3.8）。
 
   python blog.py build        本地用：重建首页（含分页）、文章页、搜索页（都受 git 跟踪）和新闻页（news/，git 忽略）
-  python blog.py daily        服务器 cron 用：抓取当天 10 条国际热门新闻，只重建 news/
-  python blog.py daily --force   当天已满 10 条时也强制重抓
+  python blog.py daily        服务器 cron 用：按星期抓取当天的国际热门新闻，只重建 news/
+  python blog.py daily --force   达到当天目标条数后也强制重抓（周日仍不更新）
   python blog.py news         只根据 news/data/*.json 重建 news/ 下的页面
 
 文章：posts/*.md（头部 title/date 两行元数据）  ->  p/<slug>.html；首页显示最新文章，「文章」列表分页为 articles/、articles/page/N/
@@ -43,7 +43,8 @@ NEWS_PER_PAGE = 10       # 国际新闻列表每页条数
 SEARCH_PER_PAGE = 10     # 搜索结果每页条数
 SEARCH_BODY_MAX = 20000  # 每篇文章最多收录进搜索索引的字数
 
-NEWS_PER_DAY = 10      # 每天发布条数
+NEWS_BY_WEEKDAY = (3, 7, 3, 7, 3, 7, 0)  # 周一至周日发布条数；0 表示不更新
+NEWS_SCHEDULE_TEXT = "周一、三、五 3 条，周二、四、六 7 条，周日不更新"
 PER_SOURCE_CAP = 4     # 同一家媒体最多占几条，避免被一家刷屏
 PER_FEED_LIMIT = 15    # 每个源只看前 N 条（RSS 本身按编辑重要性/时间排序）
 MAX_AGE_H = 48         # 只收 48 小时内的新闻
@@ -837,11 +838,17 @@ def load_day(path):
 
 
 def daily(force=False):
-    today = datetime.now(TZ).date().isoformat()
+    today = datetime.now(TZ).date()
+    target = NEWS_BY_WEEKDAY[today.weekday()]
+    if not target:
+        log("%s 是周日，不更新国际新闻" % today.isoformat())
+        return 0
+
+    today = today.isoformat()
     f = DATA_DIR / (today + ".json")
     existing = load_day(f) if f.exists() else None
-    if existing is not None and len(existing) >= NEWS_PER_DAY and not force:
-        log("%s 已有 %d 条，跳过抓取（--force 可强制重抓）" % (today, len(existing)))
+    if existing is not None and len(existing) >= target and not force:
+        log("%s 已有 %d 条，达到今日目标 %d 条，跳过抓取（--force 可强制重抓）" % (today, len(existing), target))
         build_news()
         return 0
 
@@ -859,15 +866,15 @@ def daily(force=False):
                 avoid_urls.add(it["url"])
                 avoid_titles.append(toks(it["title"]))
 
-    items = pick(cands, avoid_urls, avoid_titles, NEWS_PER_DAY)
+    items = pick(cands, avoid_urls, avoid_titles, target)
     if existing is not None and len(items) < len(existing):
         log("本次只得到 %d 条，少于已有的 %d 条，保持现状" % (len(items), len(existing)))
     else:
         doc = {"date": today, "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "items": items}
         write(f, json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
         log("已写入 %s：%d 条（成功的源 %d/%d）" % (f.name, len(items), ok, len(FEEDS)))
-        if len(items) < NEWS_PER_DAY:
-            log("  ! 不足 %d 条，之后再运行一次会自动补充" % NEWS_PER_DAY)
+        if len(items) < target:
+            log("  ! 不足今日目标 %d 条，之后再运行一次会自动补充" % target)
     build_news()
     return 0
 
@@ -978,7 +985,7 @@ def build_news():
             '<li><time datetime="%s"><a href="/news/%s/">%s</a></time><a href="%s" lang="en">%s</a><small>%s</small></li>\n'
             % (day, day, day, esc(it["_u"]), esc_text(it["title"]), esc_text(it["source"]))
             for day, it in chunk) or '<li><a href="/">暂无新闻，稍后再来。</a></li>\n'
-        intro = ("共 %d 条 · 每天 %d 条，整理自 %s 的公开 RSS，只含标题与摘要，版权归原媒体所有。" % (len(flat), NEWS_PER_DAY, names)
+        intro = ("共 %d 条 · %s，整理自 %s 的公开 RSS，只含标题与摘要，版权归原媒体所有。" % (len(flat), NEWS_SCHEDULE_TEXT, names)
                  if pg == 1 else "共 %d 条 · 第 %d / %d 页" % (len(flat), pg, total))
         body = '<h1>国际新闻</h1>\n<p class="meta">%s</p>\n<ul class="list">\n%s</ul>\n%s' % (
             intro, rows, pager(pg, total, news_page_url))
